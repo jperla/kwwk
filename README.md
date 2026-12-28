@@ -777,7 +777,7 @@ turn, and serves the same open models as `fireworks`, by full or short id:
 `kwwk --model fireworks-nexus/glm-5p3`.
 
 TrustedRouter (`trustedrouter`) takes a key from
-[trustedrouter.com](https://trustedrouter.com/console/api-keys?utm_source=kwwk):
+[trustedrouter.com](https://trustedrouter.com/console/api-keys):
 log in with `/login` or export `TRUSTEDROUTER_API_KEY`. Its models are not
 bundled. kwwk reads the gateway's public list, without the key, at launch and
 when `/model` opens: `kwwk --model trustedrouter/anthropic/claude-sonnet-5`.

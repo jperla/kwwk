@@ -8,67 +8,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-test-intel
+  group: mac-test
   cancel-in-progress: true
 
 env:
   BASE: 3de003d06a4d07996fcbdd53502cab47f0bf2e4a
 
 jobs:
-  change-macos-15-intel:
-    runs-on: macos-15-intel
+  rounds:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
         with:
+          path: change
           persist-credentials: false
-      - run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
-      - run: swift --version
-      - name: swift build
-        run: swift build --product kwwk
-      - name: bundled resource self-test
-        run: .build/debug/kwwk --self-test
-      - name: swift test
-        run: swift test
-      - if: always()
-        name: main's sources, this branch's tests
-        run: |
-          git fetch --depth 1 https://github.com/yellowplushq/kwwk.git "$BASE"
-          git checkout "$BASE" -- Sources README.md
-          rm Sources/KWWKAI/Registration/TrustedRouter.swift
-          git diff --stat "$BASE" -- Sources
-          git diff --stat "$BASE" -- Tests
-      - if: always()
-        name: all of them, which must not build
-        run: |
-          if swift build --build-tests > build.log 2>&1; then echo "::error::built"; exit 1; fi
-          grep -c "cannot find 'TrustedRouter' in scope" build.log
-          grep "error:" build.log | sort -u | head -20
-      - if: always()
-        name: the ones that build, which must fail
-        run: |
-          rm Tests/KWWKAITests/Registration/TrustedRouterTests.swift Tests/KWWKCliTests/Auth/TrustedRouterAuthTests.swift
-          git checkout "$BASE" -- Tests/KWWKCliTests/Compaction/CompactionModelCommandTests.swift
-          if swift test --filter 'ProviderAttributionTests|ProviderDirectoryTests' > test.log 2>&1; then echo "::error::passed"; exit 1; fi
-          grep -E 'recorded an issue|Test run with' test.log | head -20
-          grep -q 'Test run with' test.log
-      - if: always()
-        name: the change without its picker refresh and header, which must fail
-        run: |
-          git checkout "$GITHUB_SHA" -- Sources Tests README.md
-          sed -i '' '/^    await refreshListedModels(/d' Sources/KWWKCli/SlashCommands/BuiltinSlashCommands.swift
-          sed -i '' 's/^            extraHeaders: ProviderAttribution.attributionHeaders(provider: providerId) ?? \[:\]$/            extraHeaders: [:]/' Sources/KWWKAI/Registration/TrustedRouter.swift
-          git diff --stat -- Sources
-          if swift test --filter 'TrustedRouter|CompactionModelCommandTests' > test2.log 2>&1; then echo "::error::passed"; exit 1; fi
-          grep -E 'recorded an issue|Test run with|failed after' test2.log | head -40
-          grep -q 'Test run with' test2.log
-      - if: always()
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           repository: yellowplushq/kwwk
           ref: ${{ env.BASE }}
           path: main
           persist-credentials: false
-      - if: always()
-        name: untouched main, swift test
-        working-directory: main
+      - run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+      - run: swift --version
+      - name: swift build
+        working-directory: change
+        run: swift build --product kwwk
+      - name: bundled resource self-test
+        working-directory: change
+        run: .build/debug/kwwk --self-test
+      - name: swift test
+        working-directory: change
         run: swift test
+      - if: always()
+        name: build main's tests
+        working-directory: main
+        run: swift build --build-tests
+      - if: always()
+        name: six more rounds of the change and of main, in turn
+        run: |
+          round() {
+            if (cd "$1" && swift test --skip-build) > "$RUNNER_TEMP/round.log" 2>&1; then r=passed; else r=failed; fi
+            echo "$2 $r"
+            grep -E 'recorded an issue|Test run with' "$RUNNER_TEMP/round.log" | cut -c1-260 || true
+          }
+          for n in 1 2 3 4 5 6; do round change "change $n"; round main "main $n"; done

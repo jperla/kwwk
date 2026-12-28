@@ -720,9 +720,9 @@ default, and `nil` means the value the provider name gives.
 
 | `ModelCompat` field | Controls | When `nil` |
 |---|---|---|
-| `maxImagesPerRequest` | Images per request; `stream()` replaces the oldest beyond it with a note | 90 for `anthropic`, `amazon-bedrock`, `openrouter`; 200 for `openai`, `openai-codex`, `chatgpt-codex`, `google`, `google-vertex`; otherwise 5 |
-| `omitsAutomaticOutputLimit` | Send an output-token limit only when `StreamOptions.maxTokens` is set | `true` for OpenRouter, else `false` |
-| `usesSmallAnswerReserve` | With no automatic limit, the agent reserves 15% of the window (at least 16,384 tokens, at most a quarter of a small window) instead of a quarter | `true` for OpenRouter, else `false` |
+| `maxImagesPerRequest` | Images per request; `stream()` replaces the oldest beyond it with a note | 90 for `anthropic`, `amazon-bedrock`, `openrouter`, `trustedrouter`; 200 for `openai`, `openai-codex`, `chatgpt-codex`, `google`, `google-vertex`; otherwise 5 |
+| `omitsAutomaticOutputLimit` | Send an output-token limit only when `StreamOptions.maxTokens` is set | `true` for OpenRouter and TrustedRouter, else `false` |
+| `usesSmallAnswerReserve` | With no automatic limit, the agent reserves 15% of the window (at least 16,384 tokens, at most a quarter of a small window) instead of a quarter | `true` for OpenRouter and TrustedRouter, else `false` |
 | `trustsReportedCost` | Chat completions: `usage.cost` is the turn's billed cost | `true` for OpenRouter, else `false` |
 | `maxToolCallIdLength` | Longest tool-call id sent; longer ones from another model are hashed | 40 for `openai`, else 64 |
 | `sendsPromptCacheKey` | Chat completions: send the session id as `prompt_cache_key` | Sent to `api.openai.com`, or with long cache retention |

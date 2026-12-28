@@ -2,7 +2,41 @@ import Foundation
 import Testing
 @testable import KWWKAI
 @testable import KWWKCli
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
+/// Answers every request with `answer` and counts them.
+private final class ListStub: HTTPClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private let answer: String
+    private var requests = 0
+    var asked: Int { lock.withLock { requests } }
+
+    init(_ answer: String) {
+        self.answer = answer
+    }
+
+    func stream(
+        url: URL,
+        method: String,
+        headers: [String: String],
+        body: Data?,
+        cancellation: CancellationHandle?
+    ) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, Error>) {
+        lock.withLock { requests += 1 }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let data = Data(answer.utf8)
+        return (response, AsyncThrowingStream { continuation in
+            continuation.yield(data)
+            continuation.finish()
+        })
+    }
+}
+
+/// These share the catalog's overlay and the registry's scope, so each holds
+/// the registry lock. None sends a request: a login's own client is the real
+/// one, and the list it would read has always been read moments ago.
 @Suite("TrustedRouter login")
 struct TrustedRouterAuthTests {
     private static let id = TrustedRouter.providerId
@@ -73,6 +107,56 @@ struct TrustedRouterAuthTests {
             #expect(resolved.model.provider == Self.id)
             #expect(resolved.modelLabel == "\(id) · TrustedRouter (env)")
             #expect(try await resolved.authResolver?(resolved.model, nil)?.token == "sk-tr-env")
+        }
+    }
+
+    @Test("a list is read once in ten minutes, and one that cannot be read leaves the written-in rows")
+    func refresh() async {
+        await withSharedAPIRegistry {
+            defer { ModelsCatalog.unregister(provider: Self.id) }
+            let unreadable = ListStub("<html>")
+            let listings = AccountListingCache<[Model]>()
+            await TrustedRouter.refreshCatalog(client: unreadable, listings: listings)
+            await TrustedRouter.refreshCatalog(client: unreadable, listings: listings)
+            #expect(unreadable.asked == 2)
+            #expect(Set(ModelsCatalog.models(for: Self.id)) == Set(TrustedRouter.seedRows))
+
+            let gateway = ListStub(#"{"data":[{"id":"vendor/live","supported_parameters":["tools"]}]}"#)
+            await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
+            await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
+            #expect(gateway.asked == 1)
+            #expect(ModelsCatalog.models(for: Self.id).map(\.id) == ["vendor/live"])
+        }
+    }
+
+    @Test("a login that is not the active one registers without asking the gateway")
+    func idleLogin() async {
+        await withSharedAPIRegistry {
+            let gateway = ListStub("")
+            let resolved = await registerTrustedRouter(
+                modelOverride: nil, defaultModel: "", listModels: false,
+                client: gateway, listings: AccountListingCache()
+            ) { _, _ in nil }
+            await APIRegistry.shared.unregisterScope(Self.id)
+            #expect(gateway.asked == 0)
+            #expect(resolved.model == TrustedRouter.seedRows[0])
+            #expect(resolved.model.id == TrustedRouter.defaultModelId)
+        }
+    }
+
+    @Test("a bare id is the gateway's own model; an unlisted one is sent as it is", arguments: [
+        ("auto", "trustedrouter/auto", "TrustedRouter Auto"),
+        ("trustedrouter/auto", "trustedrouter/auto", "TrustedRouter Auto"),
+        ("anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5"),
+        ("vendor/future", "vendor/future", "vendor/future"),
+    ])
+    func modelIds(asked: String, sent: String, name: String) async {
+        await withSharedAPIRegistry {
+            let model = TrustedRouter.model(id: asked)
+            #expect(model.id == sent)
+            #expect(model.name == name)
+            #expect(model.provider == Self.id)
+            #expect(model.baseURL == TrustedRouter.baseURL)
         }
     }
 

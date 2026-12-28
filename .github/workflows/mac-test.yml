@@ -56,27 +56,21 @@ jobs:
         run: |
           git checkout "$GITHUB_SHA" -- Sources Tests README.md
           sed -i '' '/^    await refreshListedModels(/d' Sources/KWWKCli/SlashCommands/BuiltinSlashCommands.swift
-          sed -i '' 's/^            extraHeaders: ProviderAttribution.attributionHeaders(provider: TrustedRouter.providerId) ?? \[:\]$/            extraHeaders: [:]/' Sources/KWWKAI/Registration/TrustedRouter.swift
+          sed -i '' 's/^            extraHeaders: ProviderAttribution.attributionHeaders(provider: providerId) ?? \[:\]$/            extraHeaders: [:]/' Sources/KWWKAI/Registration/TrustedRouter.swift
           git diff --stat -- Sources
           if swift test --filter 'TrustedRouter|CompactionModelCommandTests' > test2.log 2>&1; then echo "::error::passed"; exit 1; fi
           grep -E 'recorded an issue|Test run with|failed after' test2.log | head -40
           grep -q 'Test run with' test2.log
-
-  untouched-main-macos-15:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v5
+      - if: always()
+        uses: actions/checkout@v5
         with:
           repository: yellowplushq/kwwk
           ref: ${{ env.BASE }}
+          path: main
           persist-credentials: false
-      - run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
-      - run: git rev-parse HEAD && swift --version
-      - name: swift build
-        run: swift build --product kwwk
-      - name: bundled resource self-test
-        run: .build/debug/kwwk --self-test
-      - name: swift test
+      - if: always()
+        name: untouched main, swift test
+        working-directory: main
         run: swift test
 
   change-macos-26:

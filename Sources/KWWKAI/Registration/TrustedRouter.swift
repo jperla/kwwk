@@ -73,13 +73,10 @@ public enum TrustedRouter {
         maxTokens: Int = 0,
         thinkingLevelMap: [String: String?]? = nil
     ) -> Model {
-        // What kwwk does for OpenRouter by name and this gateway takes too.
+        // What kwwk does for OpenRouter and this gateway takes too.
         var compat = ModelCompat()
         compat.sendSessionAffinityHeaders = true
         compat.sessionAffinityFormat = "openrouter"
-        compat.maxImagesPerRequest = 90
-        compat.omitsAutomaticOutputLimit = true
-        compat.usesSmallAnswerReserve = true
         if id.hasPrefix("anthropic/") { compat.cacheControlFormat = "anthropic" }
         // It refuses `prompt_cache_retention`.
         compat.supportsLongCacheRetention = false
@@ -96,6 +93,15 @@ public enum TrustedRouter {
             maxTokens: maxTokens,
             compat: compat,
             thinkingLevelMap: thinkingLevelMap
+        )
+    }
+
+    /// The wire its requests go out on, which names kwwk to the gateway. It
+    /// holds no key: one comes with each request.
+    static func wire(client: HTTPClient) -> OpenAICompletionsProvider {
+        OpenAICompletionsProvider(
+            client: client,
+            extraHeaders: ProviderAttribution.attributionHeaders(provider: providerId) ?? [:]
         )
     }
 
@@ -271,8 +277,8 @@ public enum TrustedRouter {
 
 /// Register TrustedRouter's wire on `APIRegistry.shared` under its scope and
 /// return the session's model: `modelOverride`, else `defaultModel` (a login's
-/// optional default), else `TrustedRouter.defaultModelId`. The registered wire
-/// holds no key: it comes from `authResolver` on each request.
+/// optional default), else `TrustedRouter.defaultModelId`. The key comes from
+/// `authResolver` on each request.
 ///
 /// `listModels` is false for a login that is not the active one at launch; its
 /// models are listed when `/model` opens.
@@ -287,13 +293,7 @@ func registerTrustedRouter(
     if listModels {
         await TrustedRouter.refreshCatalog(client: client, listings: listings)
     }
-    await APIRegistry.shared.register(
-        OpenAICompletionsProvider(
-            client: client,
-            extraHeaders: ProviderAttribution.attributionHeaders(provider: TrustedRouter.providerId) ?? [:]
-        ),
-        scope: TrustedRouter.providerId
-    )
+    await APIRegistry.shared.register(TrustedRouter.wire(client: client), scope: TrustedRouter.providerId)
     let picked = [modelOverride, defaultModel].lazy.compactMap { $0 }.first { !$0.isEmpty }
     let model = TrustedRouter.model(id: picked ?? TrustedRouter.defaultModelId)
     return ResolvedAuth(

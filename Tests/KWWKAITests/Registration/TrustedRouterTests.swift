@@ -78,11 +78,10 @@ private final class GatewayStub: HTTPClient, @unchecked Sendable {
     }
 }
 
-/// Serialized: the catalog's overlay and the registry's scope are shared.
-@Suite("TrustedRouter", .serialized)
+/// Nothing here touches the shared catalog or registry; what does is in
+/// `TrustedRouterAuthTests`, behind that target's lock.
+@Suite("TrustedRouter")
 struct TrustedRouterTests {
-    private static let id = TrustedRouter.providerId
-
     private func listed() throws -> [String: Model] {
         let rows = TrustedRouter.rows(in: Data(list.utf8))
         #expect(rows.map(\.id) == [
@@ -151,7 +150,8 @@ struct TrustedRouterTests {
     func thinkingLevels() throws {
         let rows = try listed()
         func levels(_ id: String) throws -> [ModelThinkingLevel] {
-            supportedThinkingLevels(try #require(rows[id]))
+            let row = try #require(rows[id])
+            return supportedThinkingLevels(row)
         }
         #expect(try levels("anthropic/claude-sonnet-5") == [.off, .low, .medium, .high, .xhigh, .max])
         #expect(try levels("openai/gpt-6.1-sol") == [.low, .medium, .high, .xhigh, .max])
@@ -160,16 +160,10 @@ struct TrustedRouterTests {
         #expect(try levels("trustedrouter/picks-a-model") == [.off])
     }
 
-    @Test("the list is asked for without a key, once in ten minutes")
-    func liveList() async throws {
-        defer { ModelsCatalog.unregister(provider: Self.id) }
+    @Test("the list is asked for without a key")
+    func listRequest() async throws {
         let gateway = GatewayStub()
-        let listings = AccountListingCache<[Model]>()
-        await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
-        #expect(ModelsCatalog.models(for: Self.id).count == 6)
-        #expect(ModelsCatalog.model(provider: Self.id, id: "openai/gpt-6.1-sol")?.name == "OpenAI: GPT-6.1 Sol")
-        await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
-
+        #expect(try await TrustedRouter.fetchModels(client: gateway).count == 6)
         #expect(gateway.asked.count == 1)
         let request = try #require(gateway.asked.first)
         #expect(request.method == "GET")
@@ -179,61 +173,34 @@ struct TrustedRouterTests {
         #expect(request.body == nil)
     }
 
-    @Test("a list that cannot be read leaves the written-in rows, and is asked for again")
+    @Test("a list that cannot be read is an error, not an empty list")
     func unreadableList() async {
         for gateway in [GatewayStub("<html>"), GatewayStub(status: 503), GatewayStub(#"{"data":[]}"#)] {
             await #expect(throws: ProviderFailure.self) { _ = try await TrustedRouter.fetchModels(client: gateway) }
-            let listings = AccountListingCache<[Model]>()
-            await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
-            #expect(Set(ModelsCatalog.models(for: Self.id)) == Set(TrustedRouter.seedRows))
-            await TrustedRouter.refreshCatalog(client: gateway, listings: listings)
-            #expect(gateway.asked.count == 3)
         }
     }
 
-    @Test("a bare id is the gateway's own model; an unlisted one is sent as it is", arguments: [
-        ("auto", "trustedrouter/auto", "TrustedRouter Auto"),
-        ("trustedrouter/auto", "trustedrouter/auto", "TrustedRouter Auto"),
-        ("anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5", "Anthropic: Claude Sonnet 5"),
-        ("vendor/future", "vendor/future", "vendor/future"),
-    ])
-    func modelIds(asked: String, sent: String, name: String) {
-        let model = TrustedRouter.model(id: asked)
-        #expect(model.id == sent)
-        #expect(model.name == name)
-        #expect(model.provider == Self.id)
-        #expect(model.baseURL == TrustedRouter.baseURL)
-    }
-
-    @Test("a registered login lists the models, then asks as kwwk with the login's key", arguments: [
+    @Test("a request goes out as kwwk with the login's key and only fields the gateway takes", arguments: [
         ("anthropic/claude-sonnet-5", true),
         ("openai/gpt-6.1-sol", false),
     ])
-    func requests(id: String, marksCache: Bool) async throws {
-        defer { ModelsCatalog.unregister(provider: Self.id) }
+    func chatRequest(id: String, marksCache: Bool) async throws {
+        let model = try #require(try listed()[id])
         let gateway = GatewayStub()
-        let resolved = await registerTrustedRouter(
-            modelOverride: id, defaultModel: "vendor/odd", listModels: true,
-            client: gateway, listings: AccountListingCache()
-        ) { _, _ in ResolvedProviderAuth(token: "sk-tr-test", scheme: .bearer) }
-        let wire = try #require(await APIRegistry.shared.provider(scope: Self.id, api: "openai-completions"))
-        await APIRegistry.shared.unregisterScope(Self.id)
-        #expect(resolved.model.cost.input == 2.11)
-        #expect(resolved.modelLabel == "\(id) · TrustedRouter")
-
-        let stream = wire.stream(
-            model: resolved.model,
+        let stream = TrustedRouter.wire(client: gateway).stream(
+            model: model,
             context: Context(systemPrompt: "You are kwwk.", messages: [.user(UserMessage(text: "hi"))]),
             options: StreamOptions(
                 cacheRetention: .long,
                 sessionId: "session-1",
-                resolvedAuth: try await resolved.authResolver?(resolved.model, nil),
+                resolvedAuth: ResolvedProviderAuth(token: "sk-tr-test", scheme: .bearer),
                 reasoning: .high
             )
         )
         for await _ in stream {}
-        #expect(gateway.asked.map(\.method) == ["GET", "POST"])
-        let request = try #require(gateway.asked.last)
+        #expect(gateway.asked.count == 1)
+        let request = try #require(gateway.asked.first)
+        #expect(request.method == "POST")
         #expect(request.url.absoluteString == "https://api.trustedrouter.com/v1/chat/completions")
         #expect(request.headers == [
             "content-type": "application/json",
@@ -242,28 +209,20 @@ struct TrustedRouterTests {
             "X-Title": "kwwk",
             "x-session-id": "session-1",
         ])
-        let body = try #require(JSONSerialization.jsonObject(with: try #require(request.body)) as? [String: Any])
+        let sent = try #require(request.body)
+        let body = try #require(JSONSerialization.jsonObject(with: sent) as? [String: Any])
         #expect(body["model"] as? String == id)
         #expect(body["reasoning_effort"] as? String == "high")
-        // Fields the gateway refuses, or that are OpenRouter's own.
-        for field in ["prompt_cache_key", "prompt_cache_retention", "reasoning", "provider", "usage"] {
+        // Fields the gateway refuses, that are OpenRouter's own, or that
+        // would name a limit nobody asked for.
+        for field in ["prompt_cache_key", "prompt_cache_retention", "reasoning", "provider", "usage",
+                      "max_completion_tokens", "max_tokens"] {
             #expect(body[field] == nil, "\(field)")
         }
-        let text = String(decoding: try #require(request.body), as: UTF8.self)
+        #expect(OutputTokenPolicy.effectiveLimit(for: model, requested: 8_192) == 8_192)
+        #expect(OutputTokenPolicy.usesSmallAnswerReserve(for: model))
+        let text = String(decoding: sent, as: UTF8.self)
         #expect(text.contains(#""cache_control":{"type":"ephemeral"}"#) == marksCache)
         #expect(!text.contains("ttl"))
-    }
-
-    @Test("a login that is not the active one registers without asking the gateway")
-    func idleLogin() async throws {
-        let gateway = GatewayStub()
-        let resolved = await registerTrustedRouter(
-            modelOverride: nil, defaultModel: "", listModels: false,
-            client: gateway, listings: AccountListingCache()
-        ) { _, _ in nil }
-        await APIRegistry.shared.unregisterScope(Self.id)
-        #expect(gateway.asked.isEmpty)
-        #expect(resolved.model == TrustedRouter.seedRows[0])
-        #expect(resolved.model.id == TrustedRouter.defaultModelId)
     }
 }

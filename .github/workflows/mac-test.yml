@@ -1,0 +1,131 @@
+name: mac-test
+
+on:
+  push:
+    branches: [mac-test]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-test
+  cancel-in-progress: true
+
+env:
+  BASE: 3de003d06a4d07996fcbdd53502cab47f0bf2e4a
+
+jobs:
+  change:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - if: startsWith(matrix.os, 'macos-15')
+        run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+      - run: swift --version
+      - name: swift build
+        run: swift build --product kwwk
+      - name: bundled resource self-test
+        run: .build/debug/kwwk --self-test
+      - name: swift test
+        run: swift test
+
+  untouched-main:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: yellowplushq/kwwk
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - if: startsWith(matrix.os, 'macos-15')
+        run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+      - run: git rev-parse HEAD && swift --version
+      - name: swift build
+        run: swift build --product kwwk
+      - name: bundled resource self-test
+        run: .build/debug/kwwk --self-test
+      - name: swift test
+        run: swift test
+
+  tests-without-the-change:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+      - name: main's sources, this branch's tests
+        run: |
+          git fetch --depth 1 https://github.com/yellowplushq/kwwk.git "$BASE"
+          git checkout "$BASE" -- Sources README.md
+          rm Sources/KWWKAI/Registration/TrustedRouter.swift
+          git diff --stat "$BASE" -- Sources
+          git diff --stat "$BASE" -- Tests
+      - name: all of them, which must not build
+        run: |
+          if swift build --build-tests > build.log 2>&1; then echo "::error::built"; exit 1; fi
+          grep -c "cannot find 'TrustedRouter' in scope" build.log
+          grep "error:" build.log | sort -u | head -20
+      - name: the ones that build, which must fail
+        run: |
+          rm Tests/KWWKAITests/Registration/TrustedRouterTests.swift Tests/KWWKCliTests/Auth/TrustedRouterAuthTests.swift
+          git checkout "$BASE" -- Tests/KWWKCliTests/Compaction/CompactionModelCommandTests.swift
+          if swift test --filter 'ProviderAttributionTests|ProviderDirectoryTests' > test.log 2>&1; then echo "::error::passed"; exit 1; fi
+          grep -E 'recorded an issue|Test run with' test.log | head -20
+          grep -q 'Test run with' test.log
+      - name: the change without its picker refresh and header, which must fail
+        run: |
+          git checkout "$GITHUB_SHA" -- Sources Tests README.md
+          sed -i '' '/^    await refreshListedModels(/d' Sources/KWWKCli/SlashCommands/BuiltinSlashCommands.swift
+          sed -i '' 's/^            extraHeaders: ProviderAttribution.attributionHeaders(provider: TrustedRouter.providerId) ?? \[:\]$/            extraHeaders: [:]/' Sources/KWWKAI/Registration/TrustedRouter.swift
+          git diff --stat -- Sources
+          if swift test --filter 'TrustedRouter|CompactionModelCommandTests' > test2.log 2>&1; then echo "::error::passed"; exit 1; fi
+          grep -E 'recorded an issue|Test run with|failed after' test2.log | head -40
+          grep -q 'Test run with' test2.log
+
+  build-ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: swift build (iOS 15, kwwk CLI)
+        run: |
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          swift build --build-system native --product kwwk \
+            --scratch-path .build-ios \
+            --triple arm64-apple-ios15.0 \
+            -Xswiftc -sdk -Xswiftc "$sdk" \
+            -Xcc -isysroot -Xcc "$sdk" \
+            -Xswiftc -Xclang-linker -Xswiftc -isysroot \
+            -Xswiftc -Xclang-linker -Xswiftc "$sdk" \
+            -Xlinker -syslibroot -Xlinker "$sdk"
+          bin="$(find .build-ios -path '*/debug/kwwk' -type f | head -n1)"
+          vtool -show-build "$bin"
+          vtool -show-build "$bin" | grep -qE '^ *platform (IOS|2)$'
+          vtool -show-build "$bin" | grep -qE '^ *minos 15\.0$'
+
+  build-catalyst:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: xcodebuild (Mac Catalyst 15, libraries)
+        run: |
+          xcodebuild build -scheme KWWKMCP \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath .build-catalyst CODE_SIGNING_ALLOWED=NO
+          xcodebuild build -scheme KWWKRuntime \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath .build-catalyst CODE_SIGNING_ALLOWED=NO
